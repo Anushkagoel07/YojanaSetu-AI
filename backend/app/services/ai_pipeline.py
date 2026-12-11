@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -116,6 +117,7 @@ class HttpAIPipelineService:
 
 
 _LOCAL_ASSISTANT: Any = None
+_ASSISTANT_LOCK = threading.Lock()
 
 
 def resolve_ai_root() -> Path:
@@ -130,23 +132,25 @@ def resolve_ai_root() -> Path:
 def _get_local_assistant() -> Any:
     global _LOCAL_ASSISTANT
     if _LOCAL_ASSISTANT is None:
-        ai_root = resolve_ai_root()
-        scripts_dir = ai_root / "scripts"
-        if str(scripts_dir) not in sys.path:
-            sys.path.insert(0, str(scripts_dir))
-        # Use local HF cache offline when already present; allow HF Hub download on fresh deploys
-        hf_cache = Path.home() / ".cache" / "huggingface" / "hub" / "models--Qwen--Qwen2.5-1.5B-Instruct"
-        is_cached = hf_cache.exists()
-        offline_flag = os.getenv("HF_HUB_OFFLINE", "1" if is_cached else "0") == "1"
-        if offline_flag:
-            os.environ.setdefault("HF_HUB_OFFLINE", "1")
-            os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
-        from infer import MarathiSchemeAssistant
+        with _ASSISTANT_LOCK:
+            if _LOCAL_ASSISTANT is None:
+                ai_root = resolve_ai_root()
+                scripts_dir = ai_root / "scripts"
+                if str(scripts_dir) not in sys.path:
+                    sys.path.insert(0, str(scripts_dir))
+                # Use local HF cache offline when already present; allow HF Hub download on fresh deploys
+                hf_cache = Path.home() / ".cache" / "huggingface" / "hub" / "models--Qwen--Qwen2.5-1.5B-Instruct"
+                is_cached = hf_cache.exists()
+                offline_flag = os.getenv("HF_HUB_OFFLINE", "1" if is_cached else "0") == "1"
+                if offline_flag:
+                    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+                    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+                from infer import MarathiSchemeAssistant
 
-        _LOCAL_ASSISTANT = MarathiSchemeAssistant(
-            adapter_dir=ai_root / "models" / "adapter",
-            offline=offline_flag,
-        )
+                _LOCAL_ASSISTANT = MarathiSchemeAssistant(
+                    adapter_dir=ai_root / "models" / "adapter",
+                    offline=offline_flag,
+                )
     return _LOCAL_ASSISTANT
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -28,13 +29,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_app: FastAPI):
         adapter_dir = resolve_ai_root() / "models" / "adapter"
         if resolved_settings.app_env != "test" and adapter_dir.exists():
-            try:
-                logger.info("Pre-warming local AI assistant and NLLB translator...")
-                assistant = _get_local_assistant()
-                assistant._ensure_nllb()
-                logger.info("AI models pre-warmed and ready.")
-            except Exception as exc:
-                logger.warning("Failed to pre-warm AI assistant at startup: %s", exc)
+            def _warm() -> None:
+                try:
+                    logger.info("Pre-warming local AI assistant and NLLB translator...")
+                    assistant = _get_local_assistant()
+                    assistant._ensure_nllb()
+                    logger.info("AI models pre-warmed and ready.")
+                except Exception as exc:
+                    logger.warning("Failed to pre-warm AI assistant at startup: %s", exc)
+
+            threading.Thread(target=_warm, daemon=True).start()
         yield
 
     application = FastAPI(
