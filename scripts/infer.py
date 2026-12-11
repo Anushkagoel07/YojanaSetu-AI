@@ -307,41 +307,61 @@ class MarathiSchemeAssistant:
         return "\n\n".join(sections)
 
     def _answer_broad_query(self, question: str, hits: list[tuple[dict[str, Any], float]], lang: str) -> str:
-        """Use the LLM in English to synthesize ALL top matching schemes, then localize if hi/mr."""
+        """Synthesize ALL top matching schemes, using LLM on GPU or fast grounded synthesis on CPU."""
         selected = hits[:4]
-        ctx_blocks = []
-        for idx, (s, _) in enumerate(selected, 1):
-            lvl = s.get("level") or "central"
-            st = s.get("state") or ("All India" if lvl == "central" else "State Scheme")
-            ctx_blocks.append(
-                f"Scheme {idx}: {s['name']} | Level: {lvl} | Region: {st}\n"
-                f"Summary: {(s.get('summary') or 'Not specified')[:220]}\n"
-                f"Eligibility: {(s.get('eligibility_text') or 'Not specified')[:180]}\n"
-                f"Benefits: {(s.get('benefits') or 'Not specified')[:180]}"
-            )
-        ctx = "\n\n".join(ctx_blocks)
-        en_question = self._translate_to_en(question) if DEVANAGARI_RE.search(question) else question
+        if torch.cuda.is_available():
+            ctx_blocks = []
+            for idx, (s, _) in enumerate(selected, 1):
+                lvl = s.get("level") or "central"
+                st = s.get("state") or ("All India" if lvl == "central" else "State Scheme")
+                ctx_blocks.append(
+                    f"Scheme {idx}: {s['name']} | Level: {lvl} | Region: {st}\n"
+                    f"Summary: {(s.get('summary') or 'Not specified')[:220]}\n"
+                    f"Eligibility: {(s.get('eligibility_text') or 'Not specified')[:180]}\n"
+                    f"Benefits: {(s.get('benefits') or 'Not specified')[:180]}"
+                )
+            ctx = "\n\n".join(ctx_blocks)
+            en_question = self._translate_to_en(question) if DEVANAGARI_RE.search(question) else question
 
-        msgs = [
-            {
-                "role": "system",
-                "content": (
-                    "You are YojanaSetu AI, an Indian government welfare scheme assistant. "
-                    "Using ONLY the schemes provided in the context, write a clear, helpful, explanatory English response "
-                    f"that covers ALL {len(selected)} schemes (Scheme 1 through Scheme {len(selected)}). "
-                    "For each scheme, format it as:\n"
-                    "Scheme N: <Exact Scheme Name> (<Level / Region>)\n"
-                    "- Overview & Eligibility: <1-2 sentences>\n"
-                    "- Key Benefits: <1-2 sentences>\n"
-                    "Do not invent facts, numbers, or skip any scheme."
-                ),
-            },
-            {
-                "role": "user",
-                "content": f"Question: {en_question}\n\n[Schemes Context]\n{ctx}",
-            },
-        ]
-        en_reply = self._generate_llm(msgs, use_adapter=False, max_new_tokens=300, max_length=1500)
+            msgs = [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are YojanaSetu AI, an Indian government welfare scheme assistant. "
+                        "Using ONLY the schemes provided in the context, write a clear, helpful, explanatory English response "
+                        f"that covers ALL {len(selected)} schemes (Scheme 1 through Scheme {len(selected)}). "
+                        "For each scheme, format it as:\n"
+                        "Scheme N: <Exact Scheme Name> (<Level / Region>)\n"
+                        "- Overview & Eligibility: <1-2 sentences>\n"
+                        "- Key Benefits: <1-2 sentences>\n"
+                        "Do not invent facts, numbers, or skip any scheme."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": f"Question: {en_question}\n\n[Schemes Context]\n{ctx}",
+                },
+            ]
+            en_reply = self._generate_llm(msgs, use_adapter=False, max_new_tokens=300, max_length=1500)
+        else:
+            # Fast grounded multi-scheme formatter on CPU-only deployments (avoids 60-90s CPU timeouts)
+            en_blocks = ["Here are the matching government schemes:"]
+            for idx, (s, _) in enumerate(selected, 1):
+                lvl = s.get("level") or "central"
+                st = s.get("state") or ("All India" if lvl == "central" else "State Scheme")
+                sm = (s.get("summary") or "Not specified")[:240]
+                el = (s.get("eligibility_text") or "")
+                if "manually verified seed scheme" in el.lower():
+                    el = "See official portal for detailed criteria."
+                el = (el or "Not specified")[:200]
+                bn = (s.get("benefits") or "Not specified")[:220]
+                en_blocks.append(
+                    f"Scheme {idx}: {s['name']} ({lvl}, {st})\n"
+                    f"- Overview: {sm}\n"
+                    f"- Eligibility: {el}\n"
+                    f"- Key Benefits: {bn}"
+                )
+            en_reply = "\n\n".join(en_blocks)
 
         if lang in ("hi", "mr"):
             raw_lines = [ln.strip() for ln in en_reply.splitlines() if ln.strip()]
@@ -529,7 +549,12 @@ class MarathiSchemeAssistant:
                     },
                     {"role": "user", "content": f"Question: {en_question}\n\n[Scheme Context]\n{ctx}"},
                 ]
-                en_reply = self._generate_llm(msgs, use_adapter=False, max_new_tokens=240, max_length=1400)
+                en_reply = self._generate_llm(
+                    msgs,
+                    use_adapter=False,
+                    max_new_tokens=240 if torch.cuda.is_available() else 140,
+                    max_length=1400,
+                )
 
                 en_refusal_markers = (
                     "not_in_context", "does not mention", "not mentioned",
