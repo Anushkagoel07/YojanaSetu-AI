@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -28,7 +29,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         adapter_dir = resolve_ai_root() / "models" / "adapter"
-        if resolved_settings.app_env != "test" and adapter_dir.exists():
+        if (
+            resolved_settings.app_env != "test"
+            and os.getenv("PREWARM_AI", "1") == "1"
+            and adapter_dir.exists()
+        ):
             def _warm() -> None:
                 try:
                     logger.info("Pre-warming local AI assistant and NLLB translator...")

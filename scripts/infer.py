@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import sys
@@ -118,6 +119,7 @@ class MarathiSchemeAssistant:
         meta = json.loads((adapter_dir / "adapter_run_meta.json").read_text(encoding="utf-8"))
         base_model_id = meta["base_model"]
         has_cuda = torch.cuda.is_available()
+        has_bnb = importlib.util.find_spec("bitsandbytes") is not None
 
         self.tokenizer = AutoTokenizer.from_pretrained(str(adapter_dir), local_files_only=offline)
         if self.tokenizer.pad_token is None:
@@ -128,15 +130,17 @@ class MarathiSchemeAssistant:
             bnb_4bit_quant_type="nf4",
             bnb_4bit_compute_dtype=torch.float16,
             bnb_4bit_use_double_quant=True,
-        ) if (has_cuda and meta.get("use_4bit", True)) else None
+        ) if (has_cuda and has_bnb and meta.get("use_4bit", True)) else None
 
         base = AutoModelForCausalLM.from_pretrained(
             base_model_id,
-            device_map="auto" if has_cuda else None,
+            device_map="auto" if bnb_cfg is not None else None,
             dtype=torch.float16 if has_cuda else torch.float32,
             quantization_config=bnb_cfg,
             local_files_only=offline,
         )
+        if has_cuda and bnb_cfg is None:
+            base = base.to("cuda")
         self.model = PeftModel.from_pretrained(base, str(adapter_dir), local_files_only=offline)
         self.model.eval()
 
@@ -145,7 +149,19 @@ class MarathiSchemeAssistant:
         self._nllb_model: AutoModelForSeq2SeqLM | None = None
         self._nllb_device = "cuda" if has_cuda else "cpu"
 
+    def ensure_cuda_if_available(self) -> None:
+        """Move CPU-preloaded models onto CUDA when entering a ZeroGPU worker."""
+        if not torch.cuda.is_available():
+            return
+        if self.model.device.type != "cuda":
+            self.model = self.model.to(device="cuda", dtype=torch.float16)
+        self._nllb_device = "cuda"
+        if self._nllb_model is not None and next(self._nllb_model.parameters()).device.type != "cuda":
+            self._nllb_model = self._nllb_model.to(device="cuda", dtype=torch.float16)
+
     def _ensure_nllb(self) -> None:
+        if torch.cuda.is_available():
+            self._nllb_device = "cuda"
         if self._nllb_model is not None:
             return
         self._nllb_tokenizer = AutoTokenizer.from_pretrained(

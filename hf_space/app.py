@@ -1,8 +1,8 @@
-"""24/7 Free Hugging Face Spaces entry point (Gradio SDK + FastAPI Backend).
+"""24/7 Free Hugging Face Spaces entry point (Gradio SDK + ZeroGPU).
 
-Deploy this folder (app.py + requirements.txt) to a Hugging Face Gradio Space.
-Runs without ZeroGPU per-IP daily quota locks so unlimited online judges can
-query the Vercel frontend 24/7, while serving a live Gradio test UI at /.
+Deploy this folder (app.py + requirements.txt) to a Hugging Face Gradio Space:
+  - Space SDK: Gradio (Blank)
+  - Space Hardware: ZeroGPU Free
 """
 from __future__ import annotations
 
@@ -13,8 +13,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import spaces  # Must be imported before torch/transformers on HF ZeroGPU
+
 os.environ.setdefault("GRADIO_SSR_MODE", "false")
 os.environ.setdefault("APP_ENV", "production")
+os.environ.setdefault("PREWARM_AI", "0")
 os.environ.setdefault("CORS_ALLOW_CREDENTIALS", "false")
 os.environ.setdefault("CORS_ORIGINS", "*")
 os.environ.setdefault("HF_HUB_OFFLINE", "0")
@@ -39,6 +42,7 @@ from app.main import app as fastapi_app  # noqa: E402
 from app.services.ai_pipeline import _get_local_assistant  # noqa: E402
 
 
+@spaces.GPU(duration=20)
 def gradio_ask(question: str, language: str) -> tuple[str, dict[str, Any]]:
     if not question or not question.strip():
         return "Please enter a question.", {
@@ -51,6 +55,7 @@ def gradio_ask(question: str, language: str) -> tuple[str, dict[str, Any]]:
         }
 
     assistant = _get_local_assistant()
+    assistant.ensure_cuda_if_available()
     res = assistant.answer(question.strip(), top_k=3, target_language=language or None)
 
     sources: list[dict[str, Any]] = []
