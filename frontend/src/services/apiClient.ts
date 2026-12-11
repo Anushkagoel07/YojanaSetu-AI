@@ -17,6 +17,7 @@ export const API_BASE_URL = RAW_BASE_URL.replace(/\/+$/, "");
 export const API_V1_PREFIX = RAW_V1_PREFIX.startsWith("/")
   ? RAW_V1_PREFIX.replace(/\/+$/, "")
   : `/${RAW_V1_PREFIX.replace(/\/+$/, "")}`;
+const IS_HF_GRADIO_BACKEND = API_BASE_URL.includes(".hf.space");
 
 export class ApiClientError extends Error {
   public readonly status: number;
@@ -126,6 +127,19 @@ async function requestJson<T>(
 }
 
 export async function fetchBackendHealth(): Promise<HealthResponse> {
+  if (IS_HF_GRADIO_BACKEND) {
+    await requestJson<Record<string, unknown>>("/gradio_api/info", {
+      method: "GET",
+      timeoutMs: 8000,
+    });
+    return {
+      status: "healthy",
+      service: "YojanaSetu AI (Hugging Face Space)",
+      version: "0.1.0",
+      timestamp: new Date().toISOString(),
+      ai_integration_status: "configured",
+    };
+  }
   const { data } = await requestJson<HealthResponse>("/health", {
     method: "GET",
     timeoutMs: 4500,
@@ -134,6 +148,24 @@ export async function fetchBackendHealth(): Promise<HealthResponse> {
 }
 
 export async function fetchBackendConfig(): Promise<ConfigResponse> {
+  if (IS_HF_GRADIO_BACKEND) {
+    return {
+      app_name: "YojanaSetu AI (Hugging Face Space)",
+      version: "0.1.0",
+      default_language: "en",
+      supported_languages: [
+        { code: "en", name: "English", native_name: "English" },
+        { code: "hi", name: "Hindi", native_name: "हिन्दी" },
+        { code: "mr", name: "Marathi", native_name: "मराठी" },
+      ],
+      max_query_length: 1000,
+      features: {
+        feedback_enabled: false,
+        voice_input_enabled: true,
+        ai_pipeline_connected: true,
+      },
+    };
+  }
   const { data } = await requestJson<ConfigResponse>(
     `${API_V1_PREFIX}/config`,
     {
@@ -142,6 +174,63 @@ export async function fetchBackendConfig(): Promise<ConfigResponse> {
     }
   );
   return data;
+}
+
+async function submitGradioSpaceQuery(
+  payload: QueryRequest
+): Promise<{ data: QueryResponse; requestId: string | null }> {
+  const controller = new AbortController();
+  const timeoutHandle = window.setTimeout(() => controller.abort(), 150000);
+  try {
+    const startRes = await fetch(`${API_BASE_URL}/gradio_api/call/gradio_ask`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ data: [payload.query, payload.language] }),
+      signal: controller.signal,
+    });
+    if (!startRes.ok) {
+      throw new ApiClientError({
+        message: `HF Space call failed (${startRes.status})`,
+        status: startRes.status,
+      });
+    }
+    const { event_id } = (await startRes.json()) as { event_id: string };
+    const sseRes = await fetch(
+      `${API_BASE_URL}/gradio_api/call/gradio_ask/${event_id}`,
+      { signal: controller.signal }
+    );
+    if (!sseRes.ok) {
+      throw new ApiClientError({
+        message: `HF Space stream failed (${sseRes.status})`,
+        status: sseRes.status,
+      });
+    }
+    const text = await sseRes.text();
+    const lines = text.split(/\r?\n/);
+    let currentEvent = "";
+    for (const ln of lines) {
+      if (ln.startsWith("event:")) {
+        currentEvent = ln.slice(6).trim();
+      } else if (ln.startsWith("data:") && currentEvent === "complete") {
+        const parsed = JSON.parse(ln.slice(5).trim()) as [string, QueryResponse];
+        if (parsed && parsed[1]) {
+          return { data: parsed[1], requestId: event_id };
+        }
+      } else if (ln.startsWith("data:") && currentEvent === "error") {
+        const errObj = JSON.parse(ln.slice(5).trim()) as { error?: string };
+        throw new ApiClientError({
+          message: errObj?.error || "HF Space inference error",
+          status: 500,
+        });
+      }
+    }
+    throw new ApiClientError({
+      message: "Incomplete response from HF Space",
+      status: 502,
+    });
+  } finally {
+    window.clearTimeout(timeoutHandle);
+  }
 }
 
 export async function submitQuery(
@@ -154,6 +243,10 @@ export async function submitQuery(
     ...(payload.session_id ? { session_id: payload.session_id.slice(0, 128) } : {}),
     ...(payload.metadata ? { metadata: payload.metadata } : {}),
   };
+
+  if (IS_HF_GRADIO_BACKEND) {
+    return submitGradioSpaceQuery(sanitizedPayload);
+  }
 
   return requestJson<QueryResponse>(`${API_V1_PREFIX}/query`, {
     method: "POST",

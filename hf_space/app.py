@@ -1,11 +1,8 @@
 """24/7 Free Hugging Face Spaces entry point (Gradio SDK + FastAPI Backend).
 
-Deploy this folder (app.py + requirements.txt) to a Hugging Face Gradio Space:
-  - Space SDK: Gradio (Blank)
-  - Space Hardware: ZeroGPU Free (or CPU Basic)
-
-It auto-clones YojanaSetu-AI, exposes the FastAPI endpoints (/health, /api/v1/query)
-for the Vercel React frontend, and serves a live Gradio test UI at /.
+Deploy this folder (app.py + requirements.txt) to a Hugging Face Gradio Space.
+Runs without ZeroGPU per-IP daily quota locks so unlimited online judges can
+query the Vercel frontend 24/7, while serving a live Gradio test UI at /.
 """
 from __future__ import annotations
 
@@ -14,17 +11,13 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 os.environ.setdefault("GRADIO_SSR_MODE", "false")
 os.environ.setdefault("APP_ENV", "production")
 os.environ.setdefault("CORS_ALLOW_CREDENTIALS", "false")
 os.environ.setdefault("CORS_ORIGINS", "*")
 os.environ.setdefault("HF_HUB_OFFLINE", "0")
-
-try:
-    import spaces  # type: ignore  # Must be imported before torch/gradio on ZeroGPU
-except ImportError:
-    spaces = None
 
 REPO_URL = "https://github.com/KalashMaheshwari/YojanaSetu-AI.git"
 HERE = Path(__file__).resolve().parent
@@ -46,25 +39,60 @@ from app.main import app as fastapi_app  # noqa: E402
 from app.services.ai_pipeline import _get_local_assistant  # noqa: E402
 
 
-def _gpu_decorator(fn):
-    if spaces is not None:
-        return spaces.GPU(duration=120)(fn)
-    return fn
-
-
-@_gpu_decorator
-def gradio_ask(question: str, language: str) -> str:
+def gradio_ask(question: str, language: str) -> tuple[str, dict[str, Any]]:
     if not question or not question.strip():
-        return "Please enter a question."
+        return "Please enter a question.", {
+            "success": False,
+            "answer": None,
+            "language": language or "en",
+            "sources": [],
+            "is_mock": False,
+            "error": {"code": "EMPTY_QUERY", "message": "Please enter a question."},
+        }
+
     assistant = _get_local_assistant()
-    res = assistant.answer(question.strip(), top_k=3, target_language=language)
-    return res["answer"]
+    res = assistant.answer(question.strip(), top_k=3, target_language=language or None)
+
+    sources: list[dict[str, Any]] = []
+    for meta in res.get("top_schemes_meta", []):
+        raw_url = meta.get("official_url") or ""
+        valid_url = raw_url if raw_url.startswith("http") else None
+        raw_score = meta.get("score")
+        clamped_score = min(1.0, max(0.0, float(raw_score))) if raw_score is not None else None
+        sources.append({
+            "title": meta["name"],
+            "url": valid_url,
+            "snippet": f"Scheme ID: {meta['id']} | As of: {meta['as_of']}",
+            "score": clamped_score,
+        })
+
+    if not sources and res.get("scheme_id") not in (None, "none"):
+        raw_url = res.get("official_url") or ""
+        valid_url = raw_url if raw_url.startswith("http") else None
+        raw_score = res["top_3_candidates"][0][2] if res.get("top_3_candidates") else None
+        clamped_score = min(1.0, max(0.0, float(raw_score))) if raw_score is not None else None
+        sources = [{
+            "title": res["scheme_name"],
+            "url": valid_url,
+            "snippet": f"Scheme ID: {res['scheme_id']} | As of: {res['as_of']}",
+            "score": clamped_score,
+        }]
+
+    payload = {
+        "success": True,
+        "answer": res["answer"],
+        "language": res.get("query_language", language or "en"),
+        "sources": sources,
+        "is_mock": False,
+        "error": None,
+    }
+    return res["answer"], payload
 
 
 with gr.Blocks(title="YojanaSetu AI — Backend & Test Console") as demo:
     gr.Markdown(
         "# YojanaSetu AI — Multilingual Government Welfare Scheme Assistant\n"
-        "FastAPI endpoints active at `/health` and `/api/v1/query` for the Vercel frontend."
+        "Connected API endpoint active at `/gradio_api/call/gradio_ask` for the Vercel frontend."
     )
     with gr.Row():
         q_in = gr.Textbox(
@@ -75,7 +103,8 @@ with gr.Blocks(title="YojanaSetu AI — Backend & Test Console") as demo:
         lang_in = gr.Radio(["en", "hi", "mr"], value="en", label="Response Language")
     btn = gr.Button("Ask YojanaSetu AI", variant="primary")
     ans_out = gr.Textbox(label="Answer", lines=10)
-    btn.click(fn=gradio_ask, inputs=[q_in, lang_in], outputs=ans_out)
+    json_out = gr.JSON(label="Structured API Response", visible=False)
+    btn.click(fn=gradio_ask, inputs=[q_in, lang_in], outputs=[ans_out, json_out], api_name="gradio_ask")
 
 app = gr.mount_gradio_app(fastapi_app, demo, path="/")
 
@@ -86,15 +115,10 @@ def _is_port_in_use(port: int) -> bool:
 
 
 if __name__ == "__main__":
-    env_ports = {k: v for k, v in os.environ.items() if "PORT" in k or "GRADIO" in k}
-    print("HF Space env ports/gradio:", env_ports, flush=True)
-
     port = int(os.getenv("GRADIO_SERVER_PORT") or os.getenv("PORT") or "7860")
     if _is_port_in_use(port):
-        # Fallback if a ZeroGPU sidecar/SSR proxy already occupies 7860
         for candidate in (7861, 7862, 8000, 8080):
             if not _is_port_in_use(candidate):
-                print(f"Port {port} already in use; binding uvicorn to {candidate}", flush=True)
                 port = candidate
                 break
     uvicorn.run(app, host="0.0.0.0", port=port)
