@@ -158,7 +158,7 @@ export async function submitQuery(
   return requestJson<QueryResponse>(`${API_V1_PREFIX}/query`, {
     method: "POST",
     body: JSON.stringify(sanitizedPayload),
-    timeoutMs: 32000,
+    timeoutMs: 120000,
   });
 }
 

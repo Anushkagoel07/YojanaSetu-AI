@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import time
+from contextlib import asynccontextmanager
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response
@@ -12,6 +14,7 @@ from app.api.routes import root_router, v1_router
 from app.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import get_logger, request_id_ctx, setup_logging
+from app.services.ai_pipeline import _get_local_assistant, resolve_ai_root
 
 logger = get_logger(__name__)
 
@@ -20,6 +23,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     resolved_settings = settings or get_settings()
     setup_logging(resolved_settings.log_level)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        adapter_dir = resolve_ai_root() / "models" / "adapter"
+        if resolved_settings.app_env != "test" and adapter_dir.exists():
+            try:
+                logger.info("Pre-warming local AI assistant and NLLB translator...")
+                assistant = _get_local_assistant()
+                assistant._ensure_nllb()
+                logger.info("AI models pre-warmed and ready.")
+            except Exception as exc:
+                logger.warning("Failed to pre-warm AI assistant at startup: %s", exc)
+        yield
 
     application = FastAPI(
         title=resolved_settings.app_name,
@@ -34,6 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url="/redoc",
         openapi_url="/openapi.json",
         debug=resolved_settings.debug,
+        lifespan=lifespan,
     )
 
     if settings is not None:

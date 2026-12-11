@@ -14,7 +14,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   currentRoute,
   onNavigate,
 }) => {
-  const { t, backendStatus } = useLanguage();
+  const { t } = useLanguage();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const handleNav = (route: AppRoute, sectionId?: string) => {
@@ -67,27 +67,6 @@ export const Navbar: React.FC<NavbarProps> = ({
           <p className="truncate font-medium tracking-wide">
             {t.brand.civicStrip}
           </p>
-          <div className="hidden sm:flex items-center gap-2 shrink-0">
-            <span
-              className={`inline-block h-2 w-2 rounded-full ${
-                backendStatus === "connected"
-                  ? "bg-emerald-400"
-                  : backendStatus === "placeholder"
-                    ? "bg-amber-400"
-                    : backendStatus === "offline"
-                      ? "bg-slate-400"
-                      : "bg-sky-300 animate-pulse"
-              }`}
-              aria-hidden="true"
-            />
-            <span className="text-[11px] text-white/80">
-              {backendStatus === "connected"
-                ? t.assistant.statusConnected
-                : backendStatus === "placeholder"
-                  ? t.assistant.statusPlaceholder
-                  : t.assistant.statusOffline}
-            </span>
-          </div>
         </div>
       </div>
 

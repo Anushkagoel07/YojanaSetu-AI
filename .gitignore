@@ -2,5 +2,11 @@
 .venv/
 venv/
 __pycache__/
+*.pyc
+.pytest_cache/
 .env
 dist/
+reports/previous/
+models/adapter/_checkpoints/
+data/raw/
+data/parsed/

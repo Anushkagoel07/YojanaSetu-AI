@@ -48,7 +48,6 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
   const {
     language,
     t,
-    backendStatus,
     maxQueryLength,
     feedbackEnabled,
   } = useLanguage();
@@ -453,33 +452,6 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
               <h1 className="text-base sm:text-lg font-bold text-navy-950">
                 {t.assistant.title}
               </h1>
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                  backendStatus === "connected"
-                    ? "bg-emerald-50 text-civic-green border border-emerald-200"
-                    : backendStatus === "placeholder"
-                      ? "bg-amber-50 text-saffron-700 border border-amber-200"
-                      : "bg-slate-100 text-slate-700 border border-slate-200"
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    backendStatus === "connected"
-                      ? "bg-civic-green"
-                      : backendStatus === "placeholder"
-                        ? "bg-saffron-600"
-                        : "bg-slate-500"
-                  }`}
-                  aria-hidden="true"
-                />
-                <span>
-                  {backendStatus === "connected"
-                    ? t.assistant.statusConnected
-                    : backendStatus === "placeholder"
-                      ? t.assistant.statusPlaceholder
-                      : t.assistant.statusOffline}
-                </span>
-              </span>
             </div>
             <p className="text-xs sm:text-sm text-civic-secondary">
               {t.assistant.subtitle}

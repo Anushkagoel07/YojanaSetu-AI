@@ -1,0 +1,11 @@
+{
+  "base_model": "Qwen/Qwen2.5-1.5B-Instruct",
+  "use_4bit": true,
+  "max_seq_length": 1024,
+  "batch_size": 1,
+  "grad_accum": 16,
+  "train_examples": 1390,
+  "train_runtime_sec": 3725.29,
+  "train_loss": 0.480378,
+  "global_step": 174
+}

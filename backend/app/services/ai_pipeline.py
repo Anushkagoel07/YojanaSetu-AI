@@ -9,7 +9,10 @@ layer and the AI team's module so integration can happen cleanly via either:
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+import os
+import sys
+from pathlib import Path
+from typing import Any, Protocol, runtime_checkable
 
 import httpx
 from fastapi import Depends
@@ -23,7 +26,7 @@ from app.core.exceptions import (
 )
 from app.core.logging import get_logger
 from app.schemas.request import QueryRequest
-from app.schemas.response import QueryResponse
+from app.schemas.response import QueryResponse, SourceReference
 
 logger = get_logger(__name__)
 
@@ -112,6 +115,84 @@ class HttpAIPipelineService:
             ) from exc
 
 
+_LOCAL_ASSISTANT: Any = None
+
+
+def resolve_ai_root() -> Path:
+    """Locate the repo root containing scripts/ and models/adapter/ (YojanaSetu-AI first)."""
+    here = Path(__file__).resolve()
+    for candidate in (here.parents[3], here.parents[4]):
+        if (candidate / "scripts" / "infer.py").exists() and (candidate / "models" / "adapter").exists():
+            return candidate
+    return here.parents[3]
+
+
+def _get_local_assistant() -> Any:
+    global _LOCAL_ASSISTANT
+    if _LOCAL_ASSISTANT is None:
+        ai_root = resolve_ai_root()
+        scripts_dir = ai_root / "scripts"
+        if str(scripts_dir) not in sys.path:
+            sys.path.insert(0, str(scripts_dir))
+        # Use local HF cache offline when already present; allow HF Hub download on fresh deploys
+        hf_cache = Path.home() / ".cache" / "huggingface" / "hub" / "models--Qwen--Qwen2.5-1.5B-Instruct"
+        is_cached = hf_cache.exists()
+        offline_flag = os.getenv("HF_HUB_OFFLINE", "1" if is_cached else "0") == "1"
+        if offline_flag:
+            os.environ.setdefault("HF_HUB_OFFLINE", "1")
+            os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+        from infer import MarathiSchemeAssistant
+
+        _LOCAL_ASSISTANT = MarathiSchemeAssistant(
+            adapter_dir=ai_root / "models" / "adapter",
+            offline=offline_flag,
+        )
+    return _LOCAL_ASSISTANT
+
+
+class LocalMarathiAIPipelineService:
+    """In-process adapter connecting our fine-tuned Marathi/English RAG model."""
+
+    async def generate_answer(self, request: QueryRequest) -> QueryResponse:
+        assistant = _get_local_assistant()
+        res = assistant.answer(request.query, top_k=3, target_language=request.language)
+        sources = []
+        for meta in res.get("top_schemes_meta", []):
+            raw_url = meta.get("official_url") or ""
+            valid_url = raw_url if raw_url.startswith("http") else None
+            raw_score = meta.get("score")
+            clamped_score = min(1.0, max(0.0, float(raw_score))) if raw_score is not None else None
+            sources.append(
+                SourceReference(
+                    title=meta["name"],
+                    url=valid_url,
+                    snippet=f"Scheme ID: {meta['id']} | As of: {meta['as_of']}",
+                    score=clamped_score,
+                )
+            )
+        if not sources:
+            raw_url = res.get("official_url") or ""
+            valid_url = raw_url if raw_url.startswith("http") else None
+            raw_score = res["top_3_candidates"][0][2] if res.get("top_3_candidates") else None
+            clamped_score = min(1.0, max(0.0, float(raw_score))) if raw_score is not None else None
+            sources = [
+                SourceReference(
+                    title=res["scheme_name"],
+                    url=valid_url,
+                    snippet=f"Scheme ID: {res['scheme_id']} | As of: {res['as_of']}",
+                    score=clamped_score,
+                )
+            ]
+        return QueryResponse(
+            success=True,
+            answer=res["answer"],
+            language=res.get("query_language", request.language),
+            sources=sources,
+            is_mock=False,
+            error=None,
+        )
+
+
 def get_ai_pipeline_service(
     settings: Settings = Depends(get_settings),
 ) -> AIPipelineService:
@@ -127,4 +208,7 @@ def get_ai_pipeline_service(
             api_key=api_key,
             timeout_seconds=settings.ai_service_timeout_seconds,
         )
+    adapter_dir = resolve_ai_root() / "models" / "adapter"
+    if settings.app_env != "test" and adapter_dir.exists():
+        return LocalMarathiAIPipelineService()
     return PlaceholderAIPipelineService()
