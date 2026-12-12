@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/banner.svg" alt="YojanaSetu AI banner" width="100%">
+<img src="banner.svg" alt="YojanaSetu AI banner" width="100%">
 
 ### 🇮🇳 Multilingual Indian Government Welfare Scheme Assistant
 
