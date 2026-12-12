@@ -1,3 +1,4 @@
+
 import { SupportedLanguageCode } from "../types/api";
 
 export type SpeechErrorCode =
@@ -23,167 +24,249 @@ export interface SpeechRecognizerAdapter {
   stop(): void;
 }
 
-const BCP47_MAP: Record<SupportedLanguageCode, string> = {
-  en: "en-IN",
-  hi: "hi-IN",
-  mr: "mr-IN",
-};
+const SPEECH_API_URL = "http://127.0.0.1:8001";
 
-interface BrowserSpeechRecognitionAlternative {
-  transcript: string;
-  confidence: number;
-}
+export class WebSpeechRecognitionAdapter
+  implements SpeechRecognizerAdapter {
 
-interface BrowserSpeechRecognitionResult {
-  isFinal: boolean;
-  length: number;
-  [index: number]: BrowserSpeechRecognitionAlternative;
-}
-
-interface BrowserSpeechRecognitionEvent {
-  resultIndex: number;
-  results: {
-    length: number;
-    [index: number]: BrowserSpeechRecognitionResult;
-  };
-}
-
-interface BrowserSpeechRecognitionErrorEvent {
-  error: string;
-  message?: string;
-}
-
-interface BrowserSpeechRecognitionInstance {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  maxAlternatives: number;
-  onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
-  onerror: ((event: BrowserSpeechRecognitionErrorEvent) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-}
-
-type SpeechRecognitionConstructor = new () => BrowserSpeechRecognitionInstance;
-
-function getSpeechRecognitionConstructor(): SpeechRecognitionConstructor | null {
-  if (typeof window === "undefined") return null;
-  const win = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionConstructor;
-    webkitSpeechRecognition?: SpeechRecognitionConstructor;
-  };
-  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
-}
-
-function mapBrowserSpeechError(errorName: string): SpeechErrorCode {
-  switch (errorName) {
-    case "not-allowed":
-    case "service-not-allowed":
-      return "permission-denied";
-    case "no-speech":
-      return "no-speech";
-    case "audio-capture":
-      return "audio-capture";
-    case "network":
-      return "network";
-    case "aborted":
-      return "aborted";
-    default:
-      return "unknown";
-  }
-}
-
-/**
- * Browser Web Speech API adapter.
- * Kept behind `SpeechRecognizerAdapter` so a dedicated backend speech API
- * (e.g., Bhashini / Whisper) can be plugged in later with zero UI rewrites.
- */
-export class WebSpeechRecognitionAdapter implements SpeechRecognizerAdapter {
-  private recognition: BrowserSpeechRecognitionInstance | null = null;
+  private recorder: MediaRecorder | null = null;
+  private stream: MediaStream | null = null;
+  private chunks: Blob[] = [];
+  private options: SpeechStartOptions | null = null;
   private isListening = false;
+  private session = 0;
 
   public isSupported(): boolean {
-    return getSpeechRecognitionConstructor() !== null;
+    return (
+      typeof navigator !== "undefined" &&
+      !!navigator.mediaDevices?.getUserMedia &&
+      typeof MediaRecorder !== "undefined"
+    );
   }
 
   public start(options: SpeechStartOptions): void {
-    const Constructor = getSpeechRecognitionConstructor();
-    if (!Constructor) {
-      options.onError("unsupported");
-      options.onEnd();
-      return;
-    }
+    this.cleanup();
 
-    this.stop();
+    const currentSession = ++this.session;
+    this.options = options;
+    this.chunks = [];
 
-    const instance = new Constructor();
-    instance.lang = BCP47_MAP[options.language];
-    instance.continuous = false;
-    instance.interimResults = true;
-    instance.maxAlternatives = 1;
+    void this.startRecording(options, currentSession);
+  }
 
-    let emittedFinal = false;
+  private async startRecording(
+    options: SpeechStartOptions,
+    currentSession: number
+  ): Promise<void> {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
 
-    instance.onresult = (event) => {
-      let interimTranscript = "";
-      let finalTranscript = "";
-
-      for (let i = event.resultIndex; i < event.results.length; i += 1) {
-        const result = event.results[i];
-        const text = result[0]?.transcript ?? "";
-        if (result.isFinal) {
-          finalTranscript += text;
-        } else {
-          interimTranscript += text;
-        }
-      }
-
-      if (interimTranscript.trim() && options.onInterimResult) {
-        options.onInterimResult(interimTranscript.trim());
-      }
-      if (finalTranscript.trim()) {
-        emittedFinal = true;
-        options.onFinalResult(finalTranscript.trim());
-      }
-    };
-
-    instance.onerror = (event) => {
-      if (event.error === "aborted" && emittedFinal) {
+      if (currentSession !== this.session) {
+        stream.getTracks().forEach(track => track.stop());
         return;
       }
-      options.onError(mapBrowserSpeechError(event.error));
-    };
 
-    instance.onend = () => {
-      this.isListening = false;
-      this.recognition = null;
-      options.onEnd();
-    };
+      this.stream = stream;
 
-    try {
-      this.recognition = instance;
+      const mimeTypes = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4",
+      ];
+
+      const mimeType = mimeTypes.find(type =>
+        MediaRecorder.isTypeSupported(type)
+      );
+
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
+      this.recorder = recorder;
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          this.chunks.push(event.data);
+        }
+      };
+
+      recorder.onerror = (event) => {
+        console.error("[RECORDER ERROR]", event);
+        options.onError("audio-capture");
+        this.finish();
+      };
+
+      recorder.onstop = () => {
+        void this.uploadRecording(options, recorder, currentSession);
+      };
+
+      recorder.start();
+
       this.isListening = true;
-      instance.start();
-    } catch {
-      this.isListening = false;
-      this.recognition = null;
-      options.onError("unknown");
-      options.onEnd();
+
+      console.log("[VOICE] Recording started:", recorder.mimeType);
+
+    } catch (error) {
+      console.error("[MICROPHONE START ERROR]", error);
+
+      if (currentSession !== this.session) return;
+
+      const errorName =
+        error instanceof DOMException ? error.name : "";
+
+      if (
+        errorName === "NotAllowedError" ||
+        errorName === "SecurityError"
+      ) {
+        options.onError("permission-denied");
+      } else if (
+        errorName === "NotFoundError" ||
+        errorName === "NotReadableError" ||
+        errorName === "OverconstrainedError"
+      ) {
+        options.onError("audio-capture");
+      } else {
+        options.onError("unknown");
+      }
+
+      this.finish();
     }
   }
 
-  public stop(): void {
-    if (this.recognition && this.isListening) {
-      try {
-        this.recognition.stop();
-      } catch {
-        // Ignore stop errors if already stopped
+  private async uploadRecording(
+    options: SpeechStartOptions,
+    recorder: MediaRecorder,
+    currentSession: number
+  ): Promise<void> {
+    try {
+      if (currentSession !== this.session) return;
+
+      const blob = new Blob(this.chunks, {
+        type: recorder.mimeType || "audio/webm",
+      });
+
+      if (!blob.size) {
+        options.onError("no-speech");
+        return;
+      }
+
+      const extension = recorder.mimeType.includes("mp4")
+        ? "mp4"
+        : "webm";
+
+      const formData = new FormData();
+
+      formData.append(
+        "file",
+        blob,
+        `recording.${extension}`
+      );
+
+      formData.append("language", options.language);
+
+      console.log("[VOICE] Uploading audio:", {
+        size: blob.size,
+        type: blob.type,
+        language: options.language,
+      });
+
+      const response = await fetch(
+        `${SPEECH_API_URL}/api/speech/transcribe`,
+        {
+          method: "POST",
+          body: formData,
+        }
+      );
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+
+        console.error("[ASR API ERROR]", errorData);
+
+        if (response.status === 422) {
+          options.onError("no-speech");
+        } else {
+          options.onError("unknown");
+        }
+
+        return;
+      }
+
+      const result = await response.json();
+
+      if (currentSession !== this.session) return;
+
+      const transcript = String(result.text || "").trim();
+
+      if (!transcript) {
+        options.onError("no-speech");
+        return;
+      }
+
+      console.log("[VOICE] Transcription:", transcript);
+
+      options.onFinalResult(transcript);
+
+    } catch (error) {
+      console.error("[ASR UPLOAD ERROR]", error);
+      options.onError("network");
+
+    } finally {
+      if (currentSession === this.session) {
+        this.finish();
       }
     }
+  }
+
+ public stop(): void {
+  const recorder = this.recorder;
+
+  if (recorder && recorder.state !== "inactive") {
+    recorder.stop();
+  } else if (this.isListening) {
+    this.session++;
+    this.finish();
+  }
+}
+
+  private finish(): void {
     this.isListening = false;
-    this.recognition = null;
+
+    this.stream?.getTracks().forEach(track => track.stop());
+
+    this.stream = null;
+    this.recorder = null;
+    this.chunks = [];
+
+    this.options?.onEnd();
+    this.options = null;
+  }
+
+  private cleanup(): void {
+    this.session++;
+
+    if (this.recorder) {
+      this.recorder.onstop = null;
+      this.recorder.onerror = null;
+
+      if (this.recorder.state !== "inactive") {
+        this.recorder.stop();
+      }
+    }
+
+    this.stream?.getTracks().forEach(track => track.stop());
+
+    this.recorder = null;
+    this.stream = null;
+    this.chunks = [];
+    this.options = null;
+    this.isListening = false;
   }
 }
 

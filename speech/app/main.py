@@ -8,6 +8,8 @@ from pydantic import BaseModel
 import tempfile
 import os
 import base64
+import subprocess
+import shutil
 
 from app.asr import transcribe_audio
 from app.translator import translate_text
@@ -55,6 +57,7 @@ def health():
     }
 
 
+
 @app.post("/api/speech/transcribe")
 async def transcribe(
     file: UploadFile = File(...),
@@ -68,13 +71,24 @@ async def transcribe(
 
     extension = os.path.splitext(file.filename or "")[1].lower()
 
-    if extension not in [".wav", ".mp3", ".m4a"]:
+    allowed_formats = [
+        ".wav", ".mp3", ".m4a", ".webm", ".mp4", ".ogg"
+    ]
+
+    if extension not in allowed_formats:
         raise HTTPException(
             status_code=400,
             detail="Unsupported audio format"
         )
 
-    temp_path = None
+    if not shutil.which("ffmpeg"):
+        raise HTTPException(
+            status_code=500,
+            detail="FFmpeg is not installed or not available in PATH"
+        )
+
+    input_path = None
+    wav_path = None
 
     try:
         audio_data = await file.read()
@@ -92,23 +106,61 @@ async def transcribe(
             )
 
         with tempfile.NamedTemporaryFile(
-            delete=False, suffix=extension
+            delete=False,
+            suffix=extension
         ) as temp:
             temp.write(audio_data)
-            temp_path = temp.name
+            input_path = temp.name
 
-        return transcribe_audio(temp_path, language)
+        with tempfile.NamedTemporaryFile(
+            delete=False,
+            suffix=".wav"
+        ) as temp:
+            wav_path = temp.name
+
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i", input_path,
+                "-vn",
+                "-ac", "1",
+                "-ar", "16000",
+                "-c:a", "pcm_s16le",
+                wav_path
+            ],
+            check=True,
+            capture_output=True,
+            text=True
+        )
+
+        result = transcribe_audio(wav_path, language)
+
+        return result
 
     except HTTPException:
         raise
 
+    except subprocess.CalledProcessError as e:
+        print("FFMPEG ERROR:", e.stderr)
+
+        raise HTTPException(
+            status_code=400,
+            detail="Could not decode uploaded audio"
+        )
+
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        print("TRANSCRIPTION ERROR:", repr(e))
+
+        raise HTTPException(
+            status_code=500,
+            detail=str(e)
+        )
 
     finally:
-        if temp_path and os.path.exists(temp_path):
-            os.remove(temp_path)
-
+        for path in (input_path, wav_path):
+            if path and os.path.exists(path):
+                os.remove(path)
 
 @app.post("/api/speech/translate")
 def translate(request: TranslationRequest):

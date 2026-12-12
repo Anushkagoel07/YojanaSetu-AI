@@ -94,6 +94,10 @@ export const AssistantPage: React.FC<AssistantPageProps> = ({
         return t.assistant.micPermissionDenied;
       case "no-speech":
         return t.assistant.micNoSpeech;
+      case "audio-capture":
+        return "Microphone device unavailable. Check your microphone.";
+      case "network":
+        return "Could not connect to Speech API. Check port 8001.";
       default:
         return t.assistant.micGenericError;
     }
