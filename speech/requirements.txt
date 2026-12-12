@@ -7,3 +7,4 @@ requests>=2.32.0
 onnx-asr>=0.13.0
 torch>=2.2.0
 transformers>=4.46.0
+onnxruntime
