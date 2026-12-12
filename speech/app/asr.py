@@ -1,48 +1,47 @@
 
 import onnx_asr
 
-# Hindi ASR
-print("Loading Hindi ASR...")
-hindi_model = onnx_asr.load_model(
-    "OpenVoiceOS/ai4bharat-indicconformer-hi-onnx"
-)
+_models = {}
 
-# Marathi ASR
-print("Loading Marathi ASR...")
-marathi_model = onnx_asr.load_model(
-    "OpenVoiceOS/ai4bharat-indicconformer-mr-onnx"
-)
+MODEL_PATHS = {
+    "hi": "OpenVoiceOS/ai4bharat-indicconformer-hi-onnx",
+    "mr": "OpenVoiceOS/ai4bharat-indicconformer-mr-onnx",
+    "en": "whisper-base"
+}
 
-# English ASR
-print("Loading English ASR...")
-english_model = onnx_asr.load_model("whisper-base")
 
-print("Hindi, English and Marathi ASR ready!")
+def get_model(language: str):
+    language = language.lower()
+
+    if language not in MODEL_PATHS:
+        raise ValueError(
+            "Unsupported language. Use 'hi', 'en' or 'mr'."
+        )
+
+    if language not in _models:
+        print(f"Loading {language} ASR...")
+
+        _models[language] = onnx_asr.load_model(
+            MODEL_PATHS[language]
+        )
+
+        print(f"{language} ASR ready!")
+
+    return _models[language]
 
 
 def transcribe_audio(audio_path: str, language: str = "hi"):
-
     language = language.lower()
 
-    if language == "hi":
-        model = hindi_model
-        text = model.recognize(audio_path)
+    model = get_model(language)
 
-    elif language == "mr":
-        model = marathi_model
-        text = model.recognize(audio_path)
-
-    elif language == "en":
-        model = english_model
+    if language == "en":
         text = model.recognize(
             audio_path,
             language="en"
         )
-
     else:
-        raise ValueError(
-            "Unsupported language. Use 'hi', 'en' or 'mr'."
-        )
+        text = model.recognize(audio_path)
 
     return {
         "text": text.strip(),
