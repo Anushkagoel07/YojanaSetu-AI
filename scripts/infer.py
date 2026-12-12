@@ -436,7 +436,73 @@ class MarathiSchemeAssistant:
             }
 
         hits = self.retriever.search(question, top_k=max(top_k, 5))
+
+        if not hits:
+            return {
+                "question": question,
+                "query_language": lang,
+                "scheme_id": "none",
+                "scheme_name": "No Relevant Scheme Found",
+                "official_url": "Not available",
+                "as_of": "Not available",
+                "answer": (
+                    "I couldn't find a sufficiently relevant scheme "
+                    "in the verified database. Please try another query "
+                    "or specify the scheme name."
+                ),
+                "top_3_candidates": [],
+                "top_schemes_meta": [],
+            }
+
         top_scheme, top_score = hits[0]
+                # Reject mismatched EWS queries instead of using an unrelated scheme.
+        if re.search(r"\bEWS\b|economically weaker sections", question, re.IGNORECASE):
+            scheme_text = format_scheme_context(top_scheme)
+
+            if not re.search(
+                r"\bEWS\b|economically weaker sections",
+                scheme_text,
+                re.IGNORECASE,
+            ):
+                return {
+                    "question": question,
+                    "query_language": lang,
+                    "scheme_id": "none",
+                    "scheme_name": "No Relevant Scheme Found",
+                    "official_url": "Not available",
+                    "as_of": "Not available",
+                    "answer": (
+                        "I couldn't find a verified EWS certificate record "
+                        "in the database. Please check the relevant government portal."
+                    ),
+                    "top_3_candidates": [
+                        (s["id"], s["name"], round(sc, 4))
+                        for s, sc in hits[:3]
+                    ],
+                    "top_schemes_meta": [],
+                }
+
+        # Provisional guard: calibrate this threshold against real retrieval scores.
+        MIN_RETRIEVAL_SCORE = 0.55
+        if top_score < MIN_RETRIEVAL_SCORE:
+            return {
+                "question": question,
+                "query_language": lang,
+                "scheme_id": "none",
+                "scheme_name": "No Relevant Scheme Found",
+                "official_url": "Not available",
+                "as_of": "Not available",
+                "answer": (
+                    "I couldn't find a sufficiently relevant scheme "
+                    "in the verified database. Please specify the scheme name "
+                    "or check the official government portal."
+                ),
+                "top_3_candidates": [
+                    (s["id"], s["name"], round(sc, 4))
+                    for s, sc in hits[:3]
+                ],
+                "top_schemes_meta": [],
+            }
 
         # 2. Out-of-domain guard (unrelated non-scheme questions)
         has_domain_word = any(kw in q_lower for kw in DOMAIN_KEYWORDS)
